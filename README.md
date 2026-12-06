@@ -105,7 +105,7 @@ pytest -q
 18 passed
 ```
 
-完整输出见 `evidence/test-run.log`，逐条结果见 `evidence/pytest-results.json`，AC 观测见 `evidence/ac-observations.jsonl`；重新生成对照表：
+完整输出见 `evidence/test-run.log`，四条 AC 用例的定向复跑输出见 `evidence/ac-only-run.log`，逐条结果见 `evidence/pytest-results.json`，AC 观测见 `evidence/ac-observations.jsonl`；重新生成对照表：
 
 ```powershell
 python scripts/export_ac_evidence.py
