@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 from datetime import timedelta
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import MetaData, Table, Text as SAText, cast, func, inspect, select
 
-from app.models import Episode, EpisodeFlowLog, GuestConfirmation, StaffReminder
-from app.security import utcnow
+from app.config import get_settings
+from app.models import CutVersion, Episode, EpisodeFlowLog, GuestConfirmation, StaffReminder
+from app.security import PREVIEW_KEY_VERSION, sign_preview, utcnow
 from app.services import confirmations as service
 
 ALL_CONFIRMED = {'summary': 'confirmed', 'chapters': 'confirmed', 'cut_version': 'confirmed'}
@@ -109,24 +111,21 @@ def test_ac2_changes_requested_returns_episode_to_draft(client, db, round_data, 
 def test_ac3a_database_has_no_plaintext_token(db, round_data, ac_record):
     tokens = [guest['token'] for guest in round_data.guests if guest['token']]
     assert len(tokens) == 2
-    columns = db.execute(
-        text(
-            "select table_name, column_name from information_schema.columns "
-            "where table_schema = 'public' "
-            "and data_type in ('character varying', 'text', 'jsonb', 'uuid')"
-        )
-    ).all()
+    # Portable scan: SQLAlchemy inspection + CAST works on PostgreSQL and SQLite.
+    bind = db.get_bind()
+    inspector = inspect(bind)
     hits = []
-    for table_name, column_name in columns:
+    for table_name in inspector.get_table_names():
+        table = Table(table_name, MetaData(), autoload_with=bind)
         for token in tokens:
-            count = db.scalar(
-                text(
-                    'select count(*) from "' + table_name + '" where "' + column_name + '"::text like :pattern'
-                ),
-                {'pattern': '%' + token + '%'},
-            )
-            if count:
-                hits.append((table_name, column_name))
+            for column in table.columns:
+                count = db.scalar(
+                    select(func.count())
+                    .select_from(table)
+                    .where(cast(column, SAText).like('%' + token + '%'))
+                )
+                if count:
+                    hits.append((table_name, column.name))
     assert hits == []
 
     token = tokens[0]
@@ -176,8 +175,11 @@ def test_confirmation_detail_contains_summary_chapters_and_signed_preview(client
     preview_url = body['cut']['preview_url']
     parsed = urlparse(preview_url)
     assert parsed.path.endswith('/preview')
-    assert 'exp' in parse_qs(parsed.query)
-    assert 'sig' in parse_qs(parsed.query)
+    query = parse_qs(parsed.query)
+    assert query['org'][0] == str(round_data.org_id)
+    assert query['ver'][0] == PREVIEW_KEY_VERSION
+    assert 'exp' in query
+    assert 'sig' in query
     preview = client.get(parsed.path + '?' + parsed.query)
     assert preview.status_code == 200
     assert preview.json()['version_label'] == 'v1'
@@ -187,10 +189,60 @@ def test_preview_signature_rejects_tampering(client, round_data):
     body = client.get(confirmation_path(round_data.guests[0]['token'])).json()
     parsed = urlparse(body['cut']['preview_url'])
     query = parse_qs(parsed.query)
-    tampered = parsed.path + '?exp=' + query['exp'][0] + '&sig=deadbeef'
+    query['sig'] = ['deadbeef']
+    tampered = parsed.path + '?' + urlencode({key: value[0] for key, value in query.items()})
     response = client.get(tampered)
     assert response.status_code == 403
     assert response.json()['detail']['code'] == 'invalid_signature'
+
+
+def test_preview_cross_tenant_token_is_rejected(client, db, round_data):
+    other_org_id = uuid.uuid4()
+    other_site_id = uuid.uuid4()
+    other_episode = Episode(
+        org_id=other_org_id,
+        site_id=other_site_id,
+        title='另一租户的节目',
+        summary='不应被跨租户预览令牌读取。',
+        status='draft',
+    )
+    db.add(other_episode)
+    db.flush()
+    other_cut = CutVersion(
+        org_id=other_org_id,
+        site_id=other_site_id,
+        episode_id=other_episode.id,
+        version_label='v1',
+        duration_ms=900000,
+        media_key='other-org/episode-cut-v1.mp3',
+    )
+    db.add(other_cut)
+    db.commit()
+
+    expires_at = int(utcnow().timestamp()) + 600
+    # A signature minted for org A over org B's cut is structurally valid but
+    # must be rejected once the target resource's tenant is checked.
+    signature = sign_preview(
+        get_settings().media_signing_secret,
+        str(round_data.org_id),
+        str(other_cut.id),
+        expires_at,
+    )
+    url = (
+        '/media/cuts/'
+        + str(other_cut.id)
+        + '/preview?org='
+        + str(round_data.org_id)
+        + '&ver='
+        + PREVIEW_KEY_VERSION
+        + '&exp='
+        + str(expires_at)
+        + '&sig='
+        + signature
+    )
+    response = client.get(url)
+    assert response.status_code == 403
+    assert response.json()['detail']['code'] == 'cross_tenant_preview'
 
 
 def test_second_submission_returns_409(client, round_data):
@@ -359,4 +411,3 @@ def test_admin_list_reports_pending_confirmations(client, round_data):
     assert body['status'] == 'guest_confirming'
     assert len(body['confirmations']) == 2
     assert {item['status'] for item in body['confirmations']} == {'pending'}
-

@@ -1,20 +1,67 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
     Integer,
+    JSON,
     String,
     Text,
     UniqueConstraint,
+    Uuid,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB as PG_JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.types import TypeDecorator
+
+# Portable column types: PostgreSQL keeps native UUID / JSONB, while SQLite
+# (used by the offline test mode) gets CHAR(32) UUIDs and JSON text.
+UUID = Uuid
+JSONB = JSON().with_variant(PG_JSONB(), 'postgresql')
+
+
+class UTCDateTime(TypeDecorator):
+    """Timezone-aware UTC datetimes on every backend.
+
+    PostgreSQL uses TIMESTAMPTZ. SQLite has no timezone type, so values are
+    stored as ISO-8601 strings with an explicit +00:00 offset and loaded back
+    as aware datetimes; this keeps expiry comparisons identical on both.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == 'sqlite':
+            return dialect.type_descriptor(String(40))
+        return dialect.type_descriptor(DateTime(timezone=True))
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        value = value.astimezone(timezone.utc)
+        if dialect.name == 'sqlite':
+            return value.isoformat(timespec='microseconds')
+        return value
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return None
+        if dialect.name == 'sqlite':
+            text = str(value).replace('Z', '+00:00')
+            return datetime.fromisoformat(text)
+        return value
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class Base(DeclarativeBase):
@@ -26,13 +73,13 @@ class EntityMixin:
     org_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
     site_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        UTCDateTime(), default=_utcnow, server_default=func.now(), nullable=False
     )
     created_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+        UTCDateTime(), default=_utcnow, server_default=func.now(), onupdate=_utcnow, nullable=False
     )
-    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
 EPISODE_STATUSES = (
@@ -123,12 +170,12 @@ class GuestConfirmation(EntityMixin, Base):
     status: Mapped[str] = mapped_column(
         String(24), nullable=False, default='pending', server_default='pending', index=True
     )
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, index=True)
     item_results: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
-    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    responded_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     reissue_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default='0')
-    last_token_issued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_token_issued_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
 class EpisodeFlowLog(EntityMixin, Base):
@@ -163,5 +210,4 @@ class StaffReminder(EntityMixin, Base):
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default='open', server_default='open', index=True
     )
-    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
+    done_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)

@@ -1,27 +1,103 @@
 {
-  "total": 4,
-  "passed": 4,
+  "database_mode": "sqlite",
+  "total": 19,
+  "passed": 19,
   "failed": 0,
   "results": [
     {
       "nodeid": "tests/test_confirmations.py::test_ac1_two_guests_confirm_episode_ready",
       "outcome": "passed",
-      "duration_seconds": 2.248
+      "duration_seconds": 0.064
     },
     {
       "nodeid": "tests/test_confirmations.py::test_ac2_changes_requested_returns_episode_to_draft",
       "outcome": "passed",
-      "duration_seconds": 0.852
+      "duration_seconds": 0.021
     },
     {
       "nodeid": "tests/test_confirmations.py::test_ac3a_database_has_no_plaintext_token",
       "outcome": "passed",
-      "duration_seconds": 9.308
+      "duration_seconds": 0.244
     },
     {
       "nodeid": "tests/test_confirmations.py::test_ac3b_expired_token_returns_410",
       "outcome": "passed",
-      "duration_seconds": 1.336
+      "duration_seconds": 0.032
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_confirmation_detail_contains_summary_chapters_and_signed_preview",
+      "outcome": "passed",
+      "duration_seconds": 0.052
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_preview_signature_rejects_tampering",
+      "outcome": "passed",
+      "duration_seconds": 0.03
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_preview_cross_tenant_token_is_rejected",
+      "outcome": "passed",
+      "duration_seconds": 0.022
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_second_submission_returns_409",
+      "outcome": "passed",
+      "duration_seconds": 0.062
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_unknown_token_returns_404",
+      "outcome": "passed",
+      "duration_seconds": 0.021
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_changes_without_comment_returns_422",
+      "outcome": "passed",
+      "duration_seconds": 0.024
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_unsupported_item_value_is_rejected",
+      "outcome": "passed",
+      "duration_seconds": 0.017
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_host_is_not_issued_a_confirmation",
+      "outcome": "passed",
+      "duration_seconds": 0.004
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_other_guest_is_blocked_after_changes_requested",
+      "outcome": "passed",
+      "duration_seconds": 0.055
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_issue_is_rejected_when_episode_is_ready",
+      "outcome": "passed",
+      "duration_seconds": 0.002
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_reissue_requires_admin_token",
+      "outcome": "passed",
+      "duration_seconds": 0.021
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_reissue_rotates_expired_token",
+      "outcome": "passed",
+      "duration_seconds": 0.105
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_reissue_without_expired_confirmations_returns_409",
+      "outcome": "passed",
+      "duration_seconds": 0.018
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_expiry_job_marks_expired_and_reminds_staff",
+      "outcome": "passed",
+      "duration_seconds": 0.039
+    },
+    {
+      "nodeid": "tests/test_confirmations.py::test_admin_list_reports_pending_confirmations",
+      "outcome": "passed",
+      "duration_seconds": 0.026
     }
   ]
 }

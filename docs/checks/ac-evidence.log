@@ -1,5 +1,5 @@
 # Acceptance evidence generated from a real pytest run.
-# suite total=18 passed=18 failed=0
+# suite total=19 passed=19 failed=0
 # fields: AC | status item | expected | observed | test node | note
 AC1 | episode status after two guest confirmations | expected=ready | observed=ready | tests/test_confirmations.py::test_ac1_two_guests_confirm_episode_ready | note=guest_confirmed flow log count=1
 AC2 | episode status after one guest requests changes | expected=draft | observed=draft | tests/test_confirmations.py::test_ac2_changes_requested_returns_episode_to_draft | note=flow log comment=第 2 章开头请缩短 20 秒，剪辑版本改用 v2 的开场白

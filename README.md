@@ -9,7 +9,7 @@ FastAPI + SQLAlchemy 2 + Alembic + PostgreSQL 16 实现的创始人播客嘉宾�
 - 管理端：确认记录列表与重新发起接口 `/api/admin/podcast/episodes/{id}/confirmations/reissue`。
 - 状态机回写：`send_guest_confirm`、`guest_confirmed`、`guest_requested_changes`、`confirmation_reissued`、`confirmation_expired` 五个触发，全部写流转日志。
 - 到期任务：`python -m app.jobs.expire_confirmations`，可挂定时任务。
-- 接口与集成测试：18 条 pytest 用例，覆盖 AC1–AC3、重复提交 409、过期 410、签名校验、重新发起与到期提醒。
+- 接口与集成测试：19 条 pytest 用例，覆盖 AC1–AC3、重复提交 409、过期 410、跨租户签名拒绝、重新发起与到期提醒。
 
 ## 2. 目录
 
@@ -41,7 +41,7 @@ docs/checks/ac-evidence.log    AC、期望、实测、测试节点对照
 
 | 变量 | 必填 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| `DATABASE_URL` | 是 | 无 | SQLAlchemy DSN，PostgreSQL 16 |
+| `DATABASE_URL` | 是 | 无 | SQLAlchemy DSN；生产用 PostgreSQL 16，测试可指向 SQLite |
 | `ADMIN_API_TOKEN` | 是 | 无 | 管理端 `X-Admin-Token` 校验值，长随机串 |
 | `MEDIA_SIGNING_SECRET` | 是 | 无 | 剪辑版试听链接 HMAC 密钥 |
 | `CONFIRMATION_TTL_SECONDS` | 否 | `604800` | 确认链接有效期，默认 7 天 |
@@ -52,7 +52,7 @@ docs/checks/ac-evidence.log    AC、期望、实测、测试节点对照
 
 ## 4. 本地运行
 
-前置：Python 3.11+、PostgreSQL 16、一个可清空的数据库。
+前置：Python 3.11+；生产运行需要 PostgreSQL 16 与一个可清空的数据库，测试不需要外部数据库（见下一节）。
 
 ```powershell
 python -m venv .venv
@@ -90,22 +90,37 @@ python scripts/seed_demo.py
 
 ## 5. 测试
 
-测试会删除并重建 `TEST_DATABASE_URL` 指向库的 `public` schema，只能指向专门的测试库。
+测试支持两种模式，用例完全相同：
+
+1）零外部依赖（默认）：不设置 `TEST_DATABASE_URL` 时，`conftest.py` 用同一套 SQLAlchemy 模型在进程内 SQLite（`StaticPool` 单连接）建表，无需 PostgreSQL、无需迁移工具。
+
+```powershell
+Remove-Item Env:TEST_DATABASE_URL -ErrorAction SilentlyContinue
+pytest -q -p no:warnings
+```
+
+本机实测（Python 3.11.9、SQLAlchemy 2.1.10、SQLite 3）：
+
+```text
+19 passed in 1.55s
+```
+
+2）真实 PostgreSQL 模式：设置 `TEST_DATABASE_URL` 后，测试会删除并重建该库的 `public` schema 并执行 `alembic upgrade head`，只能指向专门的测试库。
 
 ```powershell
 $env:TEST_DATABASE_URL = "postgresql+psycopg2://app_user:changeme@db.example.internal:5432/clawhunt_2581_test"
-$env:ADMIN_API_TOKEN = "test-admin-token"
-$env:MEDIA_SIGNING_SECRET = "test-media-signing-secret"
-pytest -q
+pytest -q -p no:warnings
 ```
 
-本机实测（Python 3.11.9、PostgreSQL 16、SQLAlchemy 2.1.10）：
+本机实测（PostgreSQL 16、Alembic 1.20.1）：
 
 ```text
-18 passed
+19 passed in 39.80s
 ```
 
-完整输出见 `evidence/test-run.log`，四条 AC 用例的定向复跑输出见 `evidence/ac-only-run.log`，逐条结果见 `evidence/pytest-results.json`，AC 观测见 `evidence/ac-observations.jsonl`；重新生成对照表：
+AC1–AC3 在零依赖模式下定向复跑：`pytest -q -p no:warnings -k "ac1 or ac2 or ac3"` 实测 `4 passed, 15 deselected in 0.48s`，输出见 `evidence/ac-offline-run.log`。
+
+完整输出见 `evidence/offline-run.log` 与 `evidence/pg-run.log`，逐条结果见 `evidence/pytest-results.json`（`database_mode` 字段标明本次模式），AC 观测见 `evidence/ac-observations.jsonl`；重新生成对照表：
 
 ```powershell
 python scripts/export_ac_evidence.py
@@ -132,7 +147,7 @@ python scripts/export_ac_evidence.py
   "guest": {"guest_id": "6b1e...", "display_name": "林知远", "role": "guest"},
   "episode": {"episode_id": "a93d...", "title": "第 12 期：园区里的产业链", "summary": "...", "status": "guest_confirming"},
   "chapters": [{"seq": 1, "title": "开场与嘉宾介绍", "summary": "...", "start_ms": 0, "end_ms": 180000}],
-  "cut": {"cut_version_id": "f70a...", "version_label": "v1", "duration_ms": 1500000, "preview_url": "https://podcast.example.internal/media/cuts/f70a.../preview?exp=...&sig=...", "preview_expires_at": "2026-12-06T06:00:00+00:00"}
+  "cut": {"cut_version_id": "f70a...", "version_label": "v1", "duration_ms": 1500000, "preview_url": "https://podcast.example.internal/media/cuts/f70a.../preview?org=...&ver=v1&exp=...&sig=...", "preview_expires_at": "2026-12-06T06:00:00+00:00"}
 }
 ```
 
@@ -173,9 +188,9 @@ python scripts/export_ac_evidence.py
 - `GET /api/admin/podcast/episodes/{id}/confirmations`：返回每位嘉宾的确认状态、到期时间、回应时间与重新发起次数。
 - `POST /api/admin/podcast/episodes/{id}/confirmations/reissue`：把该节目下 `expired` 的确认重置为 `pending`，换发新令牌与到期时间，关闭对应员工提醒并写流转日志；body 可选 `{"guest_ids": ["..."]}` 限定嘉宾。没有可重发记录时 `409 reissue_rejected`，节目不在 `guest_confirming` 时同样 `409`。响应中的 `confirmation_url` 是唯一一次可取到的新链接。
 
-### 6.4 试听签名链接 `GET /media/cuts/{cut_version_id}/preview?exp=&sig=`
+### 6.4 试听签名链接 `GET /media/cuts/{cut_version_id}/preview?org=&ver=&exp=&sig=`
 
-校验 HMAC-SHA256 与过期时间，通过后返回剪辑版本元数据（供媒体网关换取真实音频流）；签名不符 `403 invalid_signature`，链接过期 `410 preview_link_expired`。
+签名载荷包含发起租户 `org`、密钥版本 `ver` 与目标剪辑 `cut_version_id`：先从主密钥派生 `HMAC(master, "preview-key|<ver>|<org>")` 的租户子密钥，再对 `"<ver>|<org>|<cut>|<exp>"` 做 HMAC-SHA256。接口先验证签名与过期时间，再校验令牌 `org` 同时等于目标剪辑及其节目的 `org_id`，不一致返回 `403 cross_tenant_preview`；签名不符 `403 invalid_signature`，链接过期 `410 preview_link_expired`。跨租户用例见 `test_preview_cross_tenant_token_is_rejected`。
 
 ## 7. 状态机
 
@@ -202,7 +217,7 @@ python -m app.jobs.expire_confirmations
 - 令牌为 `secrets.token_urlsafe(32)` 生成的 32 字节随机值；数据库只存 SHA-256 十六进制哈希，且有唯一索引；明文只在签发、重新发起的响应中出现一次。
 - 确认记录包含 `token_hash`、`expires_at`、`status`、`item_results`（JSONB）、`comment`、`responded_at`，并受 `(episode_id, guest_id)` 唯一约束。
 - 全部业务表带 `org_id`、`site_id` 与软删除 `deleted_at`；查询默认过滤软删除。
-- 试听链接用 HMAC-SHA256 签名，有效期独立配置。
+- 试听链接使用按 `org_id` 派生的子密钥签名，令牌携带 `org` 与密钥版本；`/media` 校验令牌租户与目标剪辑/节目的 `org_id` 一致，跨租户签名即使结构合法也返回 `403 cross_tenant_preview`。密钥版本便于轮换，未知版本按签名无效处理。
 - 不引入任何境外数据 SDK；示例数据全部虚构，不包含真实个人信息或企业信息。
 
 ## 10. 与其他工单的对接点
@@ -220,4 +235,4 @@ python -m app.jobs.expire_confirmations
 | AC2 一位嘉宾提修改意见后节目回 `draft`，意见进流转日志 | 提交 `chapters=changes_requested` 与意见，查询节目状态和日志 | `test_ac2_changes_requested_returns_episode_to_draft` | `draft`，日志 `comment` 与提交一致 |
 | AC3 库中无明文令牌；过期令牌返回 410 | 扫描全部字符/UUID/JSONB 列；构造过期记录后请求 | `test_ac3a_database_has_no_plaintext_token`、`test_ac3b_expired_token_returns_410` | 命中 0；HTTP 410 且记录转 `expired` |
 
-机器可读证据：`docs/checks/ac-evidence.log`、`evidence/pytest-results.json`、`evidence/test-run.log`。
+机器可读证据：`docs/checks/ac-evidence.log`、`evidence/pytest-results.json`、`evidence/offline-run.log`、`evidence/pg-run.log`、`evidence/preview-security-run.log`。

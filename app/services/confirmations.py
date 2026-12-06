@@ -16,7 +16,15 @@ from ..models import (
     GuestConfirmation,
     StaffReminder,
 )
-from ..security import ITEM_KEYS, ITEM_LABELS, issue_token, sign_preview, token_hash, utcnow
+from ..security import (
+    ITEM_KEYS,
+    ITEM_LABELS,
+    PREVIEW_KEY_VERSION,
+    issue_token,
+    sign_preview,
+    token_hash,
+    utcnow,
+)
 from ..state_machine import IllegalTransition, fire
 
 
@@ -170,10 +178,27 @@ def get_detail(
     cut_payload = None
     if cut is not None:
         expires_at = int(utcnow().timestamp()) + settings.preview_url_ttl_seconds
-        signature = sign_preview(settings.media_signing_secret, str(cut.id), expires_at)
+        org_id = str(episode.org_id)
+        signature = sign_preview(
+            settings.media_signing_secret,
+            org_id,
+            str(cut.id),
+            expires_at,
+            PREVIEW_KEY_VERSION,
+        )
         root = (base_url or settings.public_base_url).rstrip('/')
         preview_url = (
-            root + '/media/cuts/' + str(cut.id) + '/preview?exp=' + str(expires_at) + '&sig=' + signature
+            root
+            + '/media/cuts/'
+            + str(cut.id)
+            + '/preview?org='
+            + org_id
+            + '&ver='
+            + PREVIEW_KEY_VERSION
+            + '&exp='
+            + str(expires_at)
+            + '&sig='
+            + signature
         )
         preview_expires_at = datetime.fromtimestamp(expires_at, tz=utcnow().tzinfo)
         cut_payload = {
@@ -484,4 +509,3 @@ def expire_overdue(db: Session, now: datetime | None = None) -> list[dict]:
         )
     db.commit()
     return expired
-

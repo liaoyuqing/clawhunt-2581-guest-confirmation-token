@@ -4,6 +4,7 @@ from collections.abc import Iterator
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from .config import get_settings
 
@@ -15,7 +16,21 @@ def get_engine():
     global _engine
     if _engine is None:
         settings = get_settings()
-        _engine = create_engine(settings.database_url, pool_pre_ping=True, pool_size=5, max_overflow=10)
+        if settings.database_url.startswith('sqlite'):
+            options = {
+                'pool_pre_ping': True,
+                'connect_args': {'check_same_thread': False},
+            }
+            if ':memory:' in settings.database_url:
+                options['poolclass'] = StaticPool
+            else:
+                options['pool_size'] = 1
+                options['max_overflow'] = 0
+            _engine = create_engine(settings.database_url, **options)
+        else:
+            _engine = create_engine(
+                settings.database_url, pool_pre_ping=True, pool_size=5, max_overflow=10
+            )
     return _engine
 
 
@@ -32,4 +47,3 @@ def get_db() -> Iterator[Session]:
         yield session
     finally:
         session.close()
-
