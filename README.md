@@ -9,7 +9,7 @@ FastAPI + SQLAlchemy 2 + Alembic + PostgreSQL 16 实现的创始人播客嘉宾�
 - 管理端：确认记录列表与重新发起接口 `/api/admin/podcast/episodes/{id}/confirmations/reissue`。
 - 状态机回写：`send_guest_confirm`、`guest_confirmed`、`guest_requested_changes`、`confirmation_reissued`、`confirmation_expired` 五个触发，全部写流转日志。
 - 到期任务：`python -m app.jobs.expire_confirmations`，可挂定时任务。
-- 接口与集成测试：19 条 pytest 用例，覆盖 AC1–AC3、重复提交 409、过期 410、跨租户签名拒绝、重新发起与到期提醒。
+- 接口与集成测试：21 条 pytest 用例，覆盖 AC1–AC3、过期后提交 410、迁移后 schema 与模型一致、重复提交 409、跨租户签名拒绝、重新发起与到期提醒。
 
 ## 2. 目录
 
@@ -90,22 +90,22 @@ python scripts/seed_demo.py
 
 ## 5. 测试
 
-测试支持两种模式，用例完全相同：
+测试支持两种数据库后端，用例完全相同，schema 都只由同一份 Alembic 迁移创建（不使用 `Base.metadata.create_all` 旁路建表）：
 
-1）零外部依赖（默认）：不设置 `TEST_DATABASE_URL` 时，`conftest.py` 用同一套 SQLAlchemy 模型在进程内 SQLite（`StaticPool` 单连接）建表，无需 PostgreSQL、无需迁移工具。
+1）零外部依赖（默认）：不设置 `TEST_DATABASE_URL` 时，`conftest.py` 创建临时 SQLite 文件并对它执行 `alembic upgrade head`，无需 PostgreSQL。
 
 ```powershell
 Remove-Item Env:TEST_DATABASE_URL -ErrorAction SilentlyContinue
 pytest -q -p no:warnings
 ```
 
-本机实测（Python 3.11.9、SQLAlchemy 2.1.10、SQLite 3）：
+本机实测（Python 3.11.9、SQLAlchemy 2.1.10、SQLite）：
 
 ```text
-19 passed in 1.55s
+21 passed in 2.44s
 ```
 
-2）真实 PostgreSQL 模式：设置 `TEST_DATABASE_URL` 后，测试会删除并重建该库的 `public` schema 并执行 `alembic upgrade head`，只能指向专门的测试库。
+2）真实 PostgreSQL 模式：设置 `TEST_DATABASE_URL` 后，测试会删除并重建该库的 `public` schema 并执行同一个 `alembic upgrade head`，只能指向专门的测试库。
 
 ```powershell
 $env:TEST_DATABASE_URL = "postgresql+psycopg2://app_user:changeme@db.example.internal:5432/clawhunt_2581_test"
@@ -115,10 +115,12 @@ pytest -q -p no:warnings
 本机实测（PostgreSQL 16、Alembic 1.20.1）：
 
 ```text
-19 passed in 39.80s
+21 passed in 43.75s
 ```
 
-AC1–AC3 在零依赖模式下定向复跑：`pytest -q -p no:warnings -k "ac1 or ac2 or ac3"` 实测 `4 passed, 15 deselected in 0.48s`，输出见 `evidence/ac-offline-run.log`。
+两种模式都由 `alembic/env.py` 读取 `DATABASE_URL` 执行 `0001_guest_confirmations` 迁移；`test_migrated_schema_matches_models` 断言 `alembic_version` 存在、且 inspector 列名集合与 `Base.metadata` 一致，防止迁移与模型漂移。
+
+AC1–AC3 在零依赖模式下定向复跑：`pytest -q -p no:warnings -k "ac1 or ac2 or ac3"` 实测 `4 passed, 17 deselected in 0.75s`，输出见 `evidence/ac-offline-run.log`。
 
 完整输出见 `evidence/offline-run.log` 与 `evidence/pg-run.log`，逐条结果见 `evidence/pytest-results.json`（`database_mode` 字段标明本次模式），AC 观测见 `evidence/ac-observations.jsonl`；重新生成对照表：
 
@@ -215,6 +217,7 @@ python -m app.jobs.expire_confirmations
 ## 9. 数据与安全
 
 - 令牌为 `secrets.token_urlsafe(32)` 生成的 32 字节随机值；数据库只存 SHA-256 十六进制哈希，且有唯一索引；明文只在签发、重新发起的响应中出现一次。
+- 仓库全历史对常见平台令牌前缀与 Authorization 头字面量做过扫描，命中 0；测试日志不打印明文 token；`.env` 未入库，`.env.example` 仅列占位示例值。
 - 确认记录包含 `token_hash`、`expires_at`、`status`、`item_results`（JSONB）、`comment`、`responded_at`，并受 `(episode_id, guest_id)` 唯一约束。
 - 全部业务表带 `org_id`、`site_id` 与软删除 `deleted_at`；查询默认过滤软删除。
 - 试听链接使用按 `org_id` 派生的子密钥签名，令牌携带 `org` 与密钥版本；`/media` 校验令牌租户与目标剪辑/节目的 `org_id` 一致，跨租户签名即使结构合法也返回 `403 cross_tenant_preview`。密钥版本便于轮换，未知版本按签名无效处理。
@@ -233,6 +236,6 @@ python -m app.jobs.expire_confirmations
 | --- | --- | --- | --- |
 | AC1 两位嘉宾确认后节目为 `ready` | 两位嘉宾分别提交全确认，节目状态与流转日志 | `test_ac1_two_guests_confirm_episode_ready` | `ready`，`guest_confirmed` 日志 1 条 |
 | AC2 一位嘉宾提修改意见后节目回 `draft`，意见进流转日志 | 提交 `chapters=changes_requested` 与意见，查询节目状态和日志 | `test_ac2_changes_requested_returns_episode_to_draft` | `draft`，日志 `comment` 与提交一致 |
-| AC3 库中无明文令牌；过期令牌返回 410 | 扫描全部字符/UUID/JSONB 列；构造过期记录后请求 | `test_ac3a_database_has_no_plaintext_token`、`test_ac3b_expired_token_returns_410` | 命中 0；HTTP 410 且记录转 `expired` |
+| AC3 库中无明文令牌；过期令牌返回 410 | 扫描全部字符/UUID/JSONB 列；构造过期记录后 GET 与 POST | `test_ac3a_database_has_no_plaintext_token`、`test_ac3b_expired_token_returns_410`、`test_submit_after_expiry_returns_410` | 命中 0；GET/POST 均 410，记录转 `expired`，节目未被推进 |
 
 机器可读证据：`docs/checks/ac-evidence.log`、`evidence/pytest-results.json`、`evidence/offline-run.log`、`evidence/pg-run.log`、`evidence/preview-security-run.log`。

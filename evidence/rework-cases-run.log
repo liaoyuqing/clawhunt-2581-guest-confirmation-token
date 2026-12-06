@@ -1,0 +1,12 @@
+﻿============================= test session starts =============================
+platform win32 -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0 -- E:\AI接单\Clawhunt\delivery\work\2581\.venv\Scripts\python.exe
+cachedir: .pytest_cache
+rootdir: E:\AI接单\Clawhunt\delivery\work\2581\repo
+plugins: anyio-4.16.0
+collecting ... collected 2 items
+
+tests/test_confirmations.py::test_submit_after_expiry_returns_410 PASSED [ 50%]
+tests/test_schema.py::test_migrated_schema_matches_models PASSED         [100%]
+
+============================== 2 passed in 0.41s ==============================
+EXIT=0

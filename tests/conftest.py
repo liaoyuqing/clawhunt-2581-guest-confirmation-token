@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import tempfile
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,16 +15,19 @@ from starlette.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[1]
 TEST_DSN = os.environ.get('TEST_DATABASE_URL', '').strip()
 
-# Two supported test modes:
-# - real database mode: TEST_DATABASE_URL set (PostgreSQL 16, Alembic migration used)
-# - offline mode: no TEST_DATABASE_URL, ephemeral in-memory SQLite built from the
-#   same SQLAlchemy models; AC1/AC2/AC3 run without any external service.
+# Two supported test modes, both driven by the same Alembic migration:
+# - real database mode: TEST_DATABASE_URL set (PostgreSQL 16)
+# - offline mode: no TEST_DATABASE_URL, temporary SQLite file
+# The schema is never built from Base.metadata; alembic upgrade head runs in both.
+SQLITE_TMP_DIR = None
 if TEST_DSN:
     DATABASE_MODE = 'postgresql'
     os.environ['DATABASE_URL'] = TEST_DSN
 else:
     DATABASE_MODE = 'sqlite'
-    os.environ['DATABASE_URL'] = 'sqlite+pysqlite:///:memory:'
+    SQLITE_TMP_DIR = tempfile.mkdtemp(prefix='clawhunt-2581-sqlite-')
+    SQLITE_PATH = Path(SQLITE_TMP_DIR) / 'offline.db'
+    os.environ['DATABASE_URL'] = 'sqlite+pysqlite:///' + SQLITE_PATH.as_posix()
 
 os.environ.setdefault('ADMIN_API_TOKEN', 'test-admin-token')
 os.environ.setdefault('MEDIA_SIGNING_SECRET', 'test-media-signing-secret')
@@ -72,18 +77,19 @@ def _reset_postgres_schema() -> None:
 
 @pytest.fixture(scope='session', autouse=True)
 def database_schema():
-    if DATABASE_MODE == 'postgresql':
-        from alembic import command
-        from alembic.config import Config
+    from alembic import command
+    from alembic.config import Config
 
+    config = Config(str(ROOT / 'alembic.ini'))
+    config.set_main_option('script_location', str(ROOT / 'alembic'))
+    if DATABASE_MODE == 'postgresql':
         _reset_postgres_schema()
-        config = Config(str(ROOT / 'alembic.ini'))
-        config.set_main_option('script_location', str(ROOT / 'alembic'))
-        command.upgrade(config, 'head')
-    else:
-        Base.metadata.drop_all(engine)
-        Base.metadata.create_all(engine)
+    command.upgrade(config, 'head')
     yield
+    if DATABASE_MODE == 'sqlite':
+        engine.dispose()
+        if SQLITE_TMP_DIR:
+            shutil.rmtree(SQLITE_TMP_DIR, ignore_errors=True)
 
 
 @pytest.fixture(scope='session', autouse=True)

@@ -20,12 +20,8 @@ def get_engine():
             options = {
                 'pool_pre_ping': True,
                 'connect_args': {'check_same_thread': False},
+                'poolclass': StaticPool,
             }
-            if ':memory:' in settings.database_url:
-                options['poolclass'] = StaticPool
-            else:
-                options['pool_size'] = 1
-                options['max_overflow'] = 0
             _engine = create_engine(settings.database_url, **options)
         else:
             _engine = create_engine(

@@ -162,6 +162,23 @@ def test_ac3b_expired_token_returns_410(client, db, round_data, ac_record):
     )
 
 
+def test_submit_after_expiry_returns_410(client, db, round_data):
+    token = round_data.guests[0]['token']
+    row = confirmation_row(db, round_data.guests[0]['confirmation_id'])
+    row.expires_at = utcnow() - timedelta(seconds=1)
+    db.commit()
+
+    response = submit(client, token, ALL_CONFIRMED)
+    assert response.status_code == 410
+    assert response.json()['detail']['code'] == 'confirmation_expired'
+
+    row = confirmation_row(db, round_data.guests[0]['confirmation_id'])
+    assert row.status == 'expired'
+    assert row.responded_at is None
+    assert episode_status(db, round_data.episode_id) == 'guest_confirming'
+    assert logs_for(db, round_data.episode_id, 'guest_confirmed') == []
+
+
 def test_confirmation_detail_contains_summary_chapters_and_signed_preview(client, round_data):
     response = client.get(confirmation_path(round_data.guests[0]['token']))
     assert response.status_code == 200
